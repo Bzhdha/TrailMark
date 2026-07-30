@@ -41,7 +41,7 @@ main{padding:16px 20px;max-width:480px;margin:0 auto}
 .stat-lbl{font-size:.65rem;color:var(--muted);margin-top:2px}
 
 /* Map */
-#map{height:300px;border-radius:var(--radius);margin-bottom:16px;border:1px solid var(--bg3);overflow:hidden}
+#map,#overview-map{height:300px;border-radius:var(--radius);margin-bottom:16px;border:1px solid var(--bg3);overflow:hidden}
 
 /* Buttons */
 .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:10px;border:none;cursor:pointer;font-size:.85rem;font-weight:600;transition:.2s}
@@ -105,8 +105,9 @@ select option{background:var(--bg2)}
   </div>
   <h1>Trail<span>Mark</span></h1>
   <nav>
-    <button class="active" onclick="showPage('trails')">Sentiers</button>
-    <button onclick="showPage('import')">+ Import</button>
+    <button class="page-btn active" onclick="showPage('trails')">Sentiers</button>
+    <button class="page-btn" onclick="showPage('import')">+ Import</button>
+    <button class="page-btn" onclick="showPage('map')">🗺️ Carte</button>
     <button onclick="exportData()" title="Sauvegarder">💾</button>
     <label title="Restaurer" style="display:inline-flex;align-items:center;padding:6px 12px;border-radius:8px;cursor:pointer;font-size:.8rem;color:var(--muted);transition:.2s" onmouseover="this.style.background='var(--bg3)'" onmouseout="this.style.background=''">📂<input type="file" accept=".json" onchange="importData(this)" style="display:none"></label>
   </nav>
@@ -134,6 +135,11 @@ select option{background:var(--bg2)}
       <p>Appuyez pour choisir un fichier GPX</p>
       <input type="file" id="file-track" accept=".gpx,.xml" onchange="handleTrackGPX(this)">
     </label>
+  </div>
+
+  <div id="page-map" class="page">
+    <div id="overview-map"></div>
+    <div id="map-click-results"></div>
   </div>
 </main>
 
@@ -341,7 +347,14 @@ function importData(inp){
 // ─── UI Utils ─────────────────────────────────────────────────────────────────
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
-function showPage(p){document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));document.getElementById('page-'+p).classList.add('active');document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('active',i===(p==='trails'?0:1)))}
+const PAGE_ORDER=['trails','import','map'];
+function showPage(p){
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));
+  document.getElementById('page-'+p).classList.add('active');
+  const idx=PAGE_ORDER.indexOf(p);
+  document.querySelectorAll('nav button.page-btn').forEach((b,i)=>b.classList.toggle('active',i===idx));
+  if(p==='map')setTimeout(initOverviewMap,100);
+}
 function fmt(m){return m>=1000?(m/1000).toFixed(1)+'km':Math.round(m)+'m'}
 function progressRing(pct,r=22){
   const c=2*Math.PI*r,dash=c*pct/100,col=pct>=80?'#4ade80':pct>=40?'#fb923c':'#64748b';
@@ -474,6 +487,58 @@ function initMap(t){
   if(refLL.length)leafMap.fitBounds(L.latLngBounds(refLL),{padding:[20,20]});
 }
 function closeModal(){document.getElementById('trail-modal').classList.remove('show');if(leafMap){leafMap.remove();leafMap=null}}
+
+// ─── Overview Map (find trails near a clicked point) ──────────────────────────
+let overviewMap=null;
+const NEARBY_RADIUS_M=3000;
+function initOverviewMap(){
+  if(overviewMap){overviewMap.remove();overviewMap=null}
+  document.getElementById('map-click-results').innerHTML='';
+  if(!trails.length){
+    document.getElementById('overview-map').innerHTML='';
+    document.getElementById('map-click-results').innerHTML=`<div class="empty"><div class="empty-icon">🗺️</div><p>Aucun sentier à afficher.<br>Importez un tracé GPX pour commencer.</p></div>`;
+    return;
+  }
+  overviewMap=L.map('overview-map',{zoomControl:true});
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{attribution:'© OpenStreetMap'}).addTo(overviewMap);
+  const allLL=[];
+  trails.forEach((t,i)=>{
+    const color=COLORS[i%COLORS.length];
+    t.refPts.forEach(seg=>{
+      const ll=seg.map(p=>[p.lat,p.lng]);
+      if(ll.length>1)L.polyline(ll,{color,weight:4}).addTo(overviewMap);
+      allLL.push(...ll);
+    });
+  });
+  if(allLL.length)overviewMap.fitBounds(L.latLngBounds(allLL),{padding:[20,20]});
+  overviewMap.on('click',e=>showTrailsNearPoint(e.latlng));
+  document.getElementById('map-click-results').innerHTML=`<p class="section-title">Touchez la carte pour voir les sentiers à proximité</p>`;
+}
+function nearestDistanceToTrail(latlng,trail){
+  let min=Infinity;
+  for(const seg of trail.refPts)for(const p of seg){
+    const d=haversine(latlng,p);
+    if(d<min)min=d;
+  }
+  return min;
+}
+function showTrailsNearPoint(latlng){
+  const withDist=trails.map(t=>({t,d:nearestDistanceToTrail(latlng,t)})).sort((a,b)=>a.d-b.d);
+  const nearby=withDist.filter(x=>x.d<=NEARBY_RADIUS_M);
+  const el=document.getElementById('map-click-results');
+  if(!nearby.length){
+    const closest=withDist[0];
+    el.innerHTML=closest?`<p class="section-title">Aucun sentier à moins de ${fmt(NEARBY_RADIUS_M)}</p><div class="stat" style="text-align:left;padding:12px"><div class="stat-lbl">Le plus proche</div><div style="margin-top:4px">${esc(closest.t.name)} · ${fmt(closest.d)}</div></div>`:'';
+    return;
+  }
+  el.innerHTML=`<p class="section-title">Sentiers à proximité (${nearby.length})</p>`+nearby.map(({t,d})=>`
+    <div class="trail-card" onclick="openTrail('${t.id}')">
+      <div class="trail-card-header">
+        <div class="trail-icon">${esc(t.emoji||'🥾')}</div>
+        <div><div class="trail-name">${esc(t.name)}</div><div class="trail-meta">à ${fmt(d)} du point sélectionné</div></div>
+      </div>
+    </div>`).join('');
+}
 function delTrack(id,idx){
   const t=trails.find(x=>x.id===id);t.tracks.splice(idx,1);save();openTrail(id);renderTrails();toast('Sortie supprimée')
 }
