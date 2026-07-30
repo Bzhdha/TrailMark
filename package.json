@@ -1,0 +1,14 @@
+{
+  "name": "trailmark",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Outils de test/lint pour l'application statique TrailMark",
+  "scripts": {
+    "lint:html": "html-validate index.html",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0",
+    "html-validate": "^8.24.0"
+  }
+}
